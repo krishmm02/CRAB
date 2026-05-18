@@ -1,0 +1,34 @@
+# Large root datasets (download separately — see README)
+graded_causality.jsonl
+pairwise_causality.jsonl
+
+# Fine-tune training data and pipeline outputs
+finetune/data/
+finetune/pipeline_results.jsonl
+
+# Fine-tuned model checkpoints
+finetune/models/
+
+# Experiment result outputs
+data/results/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Binary report documents (source .tex/.bib are tracked)
+reports/*.pdf
+reports/*.docx
+CRAB_Evaluation_Report*.docx
+CRAB.pdf
+
+# IDE / tool settings
+.claude/
+
+# Environment variables
+.env

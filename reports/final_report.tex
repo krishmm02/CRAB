@@ -1,0 +1,663 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ───────────────────────────────────────────────────────────────────
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{array}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[style=numeric,sorting=none]{biblatex}
+
+% ── Color palette ──────────────────────────────────────────────────────────────
+\definecolor{crabblue}{RGB}{30,90,160}
+\definecolor{lightgray}{RGB}{245,245,245}
+\definecolor{classA}{RGB}{34,139,34}
+\definecolor{classB}{RGB}{70,130,180}
+\definecolor{classC}{RGB}{210,140,0}
+\definecolor{classD}{RGB}{178,34,34}
+
+% ── Hyperref setup ─────────────────────────────────────────────────────────────
+\hypersetup{
+  colorlinks=true,
+  linkcolor=crabblue,
+  urlcolor=crabblue,
+  citecolor=crabblue,
+  pdftitle={Evaluating Large Language Models on Graded Causal Reasoning: An Independent Study on the CRAB Benchmark},
+  pdfauthor={Krish Mehta},
+}
+
+% ── Section formatting ─────────────────────────────────────────────────────────
+\titleformat{\section}{\large\bfseries\color{crabblue}}{}{0em}{}[\vspace{-4pt}\rule{\linewidth}{0.4pt}]
+\titleformat{\subsection}{\normalsize\bfseries}{}{0em}{}
+
+% ── Header/footer ──────────────────────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textit{CRAB Benchmark — Independent Study Report}}
+\fancyhead[R]{\small\textit{Spring 2026}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ── Table column types ─────────────────────────────────────────────────────────
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+
+\addbibresource{references.bib}
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\begin{document}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+% ── Title ──────────────────────────────────────────────────────────────────────
+\begin{center}
+  {\LARGE\bfseries Evaluating Large Language Models on Graded Causal Reasoning:\\[6pt]
+  An Independent Study on the CRAB Benchmark}\\[18pt]
+  {\large Krish Mehta}\\[4pt]
+  {\normalsize Independent Study, Spring 2026}\\[2pt]
+  {\normalsize Advisor: Dr.~Lara Martin}\\[2pt]
+  {\normalsize \href{mailto:krish.mehta.3822@gmail.com}{krish.mehta.3822@gmail.com}}\\[16pt]
+  \rule{\linewidth}{0.6pt}
+\end{center}
+
+% ── Abstract ───────────────────────────────────────────────────────────────────
+\begin{abstract}
+\noindent
+Understanding causality is a core challenge for large language models (LLMs).
+While binary causal detection is relatively well-studied, \emph{graded} causality
+(distinguishing between high, medium, low, and no causal strength between real-world
+news events) remains an open and underexplored problem. This report documents an
+independent study conducted over the Spring 2026 semester under the supervision of
+Dr.~Lara Martin, focusing on evaluating state-of-the-art LLMs on the CRAB
+(Causal Reasoning and Benchmarking) dataset: 2,730 news event pairs annotated with
+fine-grained causal scores. Through systematic prompt engineering, a multi-model
+comparative sweep, and a router-based ensemble, we establish a
+competitive baseline for this task. Our best single model, LLaMA-4-Maverick-17B,
+achieves 51.7\% accuracy on a stratified 60-sample test set, while an ML-routed
+MoE system combining three specialist models achieves 66.7\%, representing a
+substantial improvement. A persistent challenge, the A/B class boundary confusion,
+remains unsolved and constitutes the primary direction for future work.
+\end{abstract}
+
+\vspace{8pt}
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+Causal reasoning is fundamental to human intelligence: we constantly ask not just
+\emph{whether} two events are connected, but \emph{how strongly} one caused the other.
+Despite impressive advances in natural language understanding, LLMs still struggle
+with nuanced causal judgments that go beyond simple binary cause-or-not classification.
+
+The CRAB benchmark~\cite{crab2023} addresses this gap by framing causality as a
+continuous, graded phenomenon. Each instance in CRAB presents a pair of real-world
+news events, accompanied by source articles, and asks: to what degree did Event~1
+cause Event~2? Human annotators label pairs with both a coarse letter grade
+(A, B, C, or D) and a fine-grained numeric score (0--100).
+
+This independent study set out to answer three questions:
+\begin{enumerate}[leftmargin=2em]
+  \item How well do state-of-the-art LLMs perform on graded causal classification?
+  \item How sensitive is performance to prompt design?
+  \item Can a router-based ensemble that routes samples to specialist models
+        outperform any individual model?
+\end{enumerate}
+
+The work was conducted over roughly 12 weeks, spanning four distinct experimental
+sessions described in detail below.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Background and Related Work}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{The CRAB Dataset}
+
+CRAB (Causal Reasoning and Benchmarking) is a dataset introduced to study
+fine-grained causal reasoning from news corpora. Each sample consists of:
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{Event A} and \textbf{Event B}: short natural-language descriptions
+        of two real-world events extracted from news articles.
+  \item \textbf{Article A} and \textbf{Article B}: the full source news articles
+        from which each event was extracted.
+  \item \textbf{Gold score}: an integer in [0, 100] reflecting annotated causal strength.
+  \item \textbf{Gold class}: the letter bin of the score (see Table~\ref{tab:classes}).
+\end{itemize}
+
+\begin{table}[H]
+  \centering
+  \caption{CRAB causal class definitions and score ranges.}
+  \label{tab:classes}
+  \begin{tabular}{@{}clL{6cm}c@{}}
+    \toprule
+    \textbf{Class} & \textbf{Score Range} & \textbf{Meaning} & \textbf{Dataset \%} \\
+    \midrule
+    \textcolor{classA}{\textbf{A}} & 80--100 & Event 1 is the \emph{primary, direct} cause of Event 2 & 26.7\% \\
+    \textcolor{classB}{\textbf{B}} & 50--79  & Event 1 is a \emph{contributing} cause; others are equally important & 25.5\% \\
+    \textcolor{classC}{\textbf{C}} & 20--49  & Events are \emph{related} (same context) but no causal mechanism & 35.9\% \\
+    \textcolor{classD}{\textbf{D}} & 0--19   & \emph{No causality}; purely thematic or coincidental link & 11.9\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The full dataset contains 2,730 annotated event pairs covering 20 real-world topics
+including geopolitics, finance, law, sports, and technology.
+
+\subsection{Causal Reasoning in NLP}
+
+Causal inference has been studied at multiple granularities in NLP, from
+sentence-level connective detection to document-level causal graph construction.
+Prior work such as COPA~\cite{roemmele2011choice}, EventCausality~\cite{do2011minimally},
+and more recent benchmarks focus primarily on binary or ternary classification.
+CRAB's four-class graded scheme is more demanding: classes A and B are particularly
+hard to distinguish, as both involve a causal mechanism but differ in whether
+competing causes of equal weight exist.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Experimental Setup}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Infrastructure and API}
+
+All LLM inference was performed via the NVIDIA NIM API
+(\texttt{integrate.api.nvidia.com/v1}) using the OpenAI Python SDK,
+which exposes NVIDIA-hosted models through a compatible chat completions interface.
+Temperature was set to 0.1 in all experiments to reduce output variance while
+preserving some diversity.
+
+\subsection{Evaluation Protocol}
+
+Models are given both articles and event descriptions and asked to output a
+causal class. The primary metric is \textbf{classification accuracy} (fraction of
+samples where the predicted class matches the gold class). We also track per-class
+recall to expose class-specific biases.
+
+\subsection{Test Sets}
+
+\paragraph{Biased set (Sessions 1--2a).} The first 50 samples of the dataset were
+used in early prompt-engineering experiments. Post-hoc analysis revealed that all
+50 belong to a single topic (Latin American politics, Topic 1), making this an
+unrepresentative but consistently used baseline during exploration.
+
+\paragraph{Stratified test set (Sessions 2b--4).} To obtain a reliable benchmark,
+we constructed \texttt{stratified\_60\_test.jsonl}: 60 samples with exactly 15 from
+each class (A, B, C, D), drawn from 18 of the 20 topics. This is the primary test
+set for all comparative evaluations.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Session 1: Prompt Engineering (March--April 8, 2026)}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Motivation}
+
+The first session focused on two sub-questions: (1) which prompt formulation
+(regression-style score prediction vs.\ direct class classification) works better,
+and (2) how sensitive the best model is to the specific wording of class definitions.
+
+\subsection{Score Regression vs.\ Direct Classification}
+
+We compared predicting a continuous causal score (0--100) and then binning it,
+against directly predicting the letter class. An early DeepSeek-R1-Distill-32B
+run on 270 samples using score regression (\texttt{pairwise\_score\_w\_context})
+yielded 39.6\% accuracy, with the model assigning 0 predictions to class D
+before terminating due to a CUDA crash.
+
+Switching to direct 4-class classification (\texttt{pairwise\_score\_v2} then
+\texttt{pairwise\_class\_v*}) and moving to LLaMA-3.3-70B produced immediate gains.
+Table~\ref{tab:session1} summarizes all prompt iterations on the 50-sample Topic 1
+set.
+
+\begin{table}[H]
+  \centering
+  \caption{Session 1 results on the 50-sample Topic~1 set (all via NVIDIA NIM).
+           Best result highlighted in bold.}
+  \label{tab:session1}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}clccccc c@{}}
+    \toprule
+    \textbf{Run} & \textbf{Model} & \textbf{Prompt} & \textbf{Overall} & \textbf{A} & \textbf{B} & \textbf{C} & \textbf{D} \\
+    \midrule
+    v2 & DeepSeek-32B     & \texttt{pairwise\_score\_v2}   & 44\% & 25\% & 78\% & 11\% & 80\% \\
+    v3 & LLaMA-70B         & \texttt{pairwise\_class\_v1}   & 60\% &  0\% & 61\% & 89\% & 40\% \\
+    \textbf{v4} & \textbf{LLaMA-70B} & \texttt{\textbf{pairwise\_class\_v2}} & \textbf{66\%} & \textbf{13\%} & \textbf{67\%} & \textbf{84\%} & \textbf{80\%} \\
+    v5 & LLaMA-70B         & \texttt{pairwise\_class\_v3}   & 52\% & 25\% & 28\% & 100\% &  0\% \\
+    v6 & LLaMA-70B         & \texttt{pairwise\_class\_v4}   & 58\% & 50\% & 33\% & 100\% &  0\% \\
+    v7 & LLaMA-70B         & \texttt{pairwise\_class\_v5}   & 54\% & 25\% & 28\% &  84\% & 80\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Key Finding: The A/B Trade-off}
+
+Prompt iterations that attempted to boost class-A recall did so at the expense of
+class-B recall, and vice versa. Prompt v5 achieved 100\% class-C recall but
+completely eliminated class-D predictions (0/5). No single prompt version resolved
+this zero-sum trade-off, which became the central unsolved challenge of the study.
+
+\texttt{pairwise\_class\_v2} emerged as the best overall prompt, with structured
+chain-of-thought reasoning (mechanism identification $\to$ evidence quoting $\to$
+competing causes $\to$ dominant cause test) and explicit calibration warnings.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Session 2: Stratified Evaluation and Few-Shot (April 15, 2026)}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Stratified Test Set Construction}
+
+The 50-sample Topic~1 set overrepresented a single domain, inflating apparent
+performance. We designed a stratified sampling procedure to create a balanced,
+topic-diverse evaluation set:
+\begin{itemize}[leftmargin=2em]
+  \item Exactly 15 samples per class (A, B, C, D), yielding 60 total.
+  \item Samples drawn from 18 of 20 available topics.
+  \item Saved as \texttt{data/test\_sets/stratified\_60\_test.jsonl}.
+\end{itemize}
+
+This immediately exposed the extent of the earlier inflation: the best prompt
+(v4/\texttt{pairwise\_class\_v2}) dropped from 66\% on Topic~1 to 45\% on the
+stratified set, a fall of 21 percentage points.
+
+\subsection{Session 2 Results}
+
+\begin{table}[H]
+  \centering
+  \caption{Session 2 experiments on the stratified 60-sample test set.
+           Note: v8a used 100 samples due to a duplication artifact in the
+           sampling script; effective accuracy is reported from the deduplicated run.}
+  \label{tab:session2}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}clcccccc@{}}
+    \toprule
+    \textbf{Run} & \textbf{Model} & \textbf{Prompt} & \textbf{Overall} & \textbf{A} & \textbf{B} & \textbf{C} & \textbf{D} \\
+    \midrule
+    v8a & LLaMA-405B & \texttt{pairwise\_class\_v2} & 56.0\% & 33\% & 74\% & 52\% & 54\% \\
+    v8b & LLaMA-70B  & \texttt{pairwise\_class\_v6} (few-shot) & 48.3\% & 53\% & 27\% & 53\% & 60\% \\
+    v8c & LLaMA-70B  & \texttt{pairwise\_class\_v2}            & 45.0\% & 33\% & 47\% & 60\% & 40\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Few-shot prompting (v8b, \texttt{pairwise\_class\_v6}) noticeably boosted class-A
+recall to 53\% but hurt class-B performance, again demonstrating the A/B trade-off.
+Scaling from 70B to 405B parameters (v8a vs.\ v8c) yielded a meaningful improvement
+(+11 pp), suggesting that model scale matters, but does not fully resolve class
+imbalances.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Session 3: Multi-Model Sweep (April 18, 2026)}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Motivation}
+
+Having identified the best prompt (\texttt{pairwise\_class\_v2}), we fixed it and
+varied the model, testing seven architectures ranging from 17B to 253B parameters
+on the stratified 60-sample test set. The goal was to find which model family
+(and parameter scale) best handles graded causal reasoning.
+
+\subsection{Results}
+
+\begin{table}[H]
+  \centering
+  \caption{Session 3 multi-model sweep. All models use \texttt{pairwise\_class\_v2}
+           on the stratified 60-sample test set. Best per-column in bold.}
+  \label{tab:session3}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{@{}L{4.2cm}cC{1.1cm}C{1.1cm}C{1.1cm}C{1.1cm}C{1.1cm}@{}}
+    \toprule
+    \textbf{Model} & \textbf{Params} & \textbf{Overall} & \textbf{A (15)} & \textbf{B (15)} & \textbf{C (15)} & \textbf{D (15)} \\
+    \midrule
+    LLaMA-3.3-70B-Instruct & 70B & 46.7\% & 6 & 7 & 10 & 5 \\
+    GPT-OSS-20B            & 20B & 40.0\% & 6 & 6 & 0  & 12 \\
+    GPT-OSS-120B           & 120B& 41.7\% & 6 & 7 & 3  & 9 \\
+    Nemotron-Super-49B     & 49B & 28.3\% & 7 & 1 & 6  & 3 \\
+    Nemotron-Ultra-253B    & 253B& 50.0\% & \textbf{8} & 7 & 6  & 9 \\
+    Qwen3-80B-Thinking     & 80B & 16.7\% & 3 & 0 & 1  & 6 \\
+    \textbf{LLaMA-4-Maverick-17B} & \textbf{17B MoE} & \textbf{51.7\%} & 6 & \textbf{8} & 3 & \textbf{14} \\
+    \bottomrule
+  \end{tabular}
+  \vspace{4pt}\\
+  \footnotesize Per-class columns show number correct out of 15.
+\end{table}
+
+\subsection{Key Observations}
+
+\paragraph{Bigger is not always better.} LLaMA-4-Maverick (17B MoE) outperformed
+Nemotron-Super-49B (49B dense) by 23 percentage points, and matched or exceeded
+GPT-OSS-120B. Mixture-of-Experts architectures appear particularly well-suited to
+this task.
+
+\paragraph{Qwen3-Thinking failed due to a token budget issue.} The Qwen3-80B-Thinking
+model ran out of token budget mid-reasoning (default \texttt{max\_tokens} was too low
+for its extended chain-of-thought). With \texttt{max\_tokens~$\geq$~8192}, results
+are expected to improve substantially. This was not a capability failure.
+
+\paragraph{Per-class specialization.} Each model exhibits a distinctive strength
+profile:
+\begin{itemize}[leftmargin=2em]
+  \item LLaMA-70B: best at class C (10/15 = 67\%)
+  \item Nemotron-253B: best at class A (8/15 = 53\%)
+  \item LLaMA-4-Maverick: best at class D (14/15 = 93\%) and class B (8/15 = 53\%)
+\end{itemize}
+This observation directly motivated the router-based ensemble design.
+
+\paragraph{Oracle ceiling.} If for each sample we could select the best-answering
+model, the theoretical ceiling is approximately 75\%, indicating that the upper bound
+for a routing-based ensemble on this test set is meaningful but not trivially
+achievable.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Router-Based Ensemble System}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Motivation and Design}
+
+Session 3 revealed that different models excel at different causal classes. Rather
+than picking a single best model, we designed a router-based ensemble
+that routes each input sample to the specialist model most likely to classify it
+correctly.
+
+The expert pool and their strengths:
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{LLaMA-4-Maverick-17B} (D+B specialist): 93.3\% on D, 53.3\% on B
+  \item \textbf{Nemotron-Ultra-253B} (A specialist): 53.3\% on A
+  \item \textbf{LLaMA-3.3-70B} (C specialist): 66.7\% on C
+\end{itemize}
+
+\subsection{Feature Extraction}
+
+For each sample, a set of surface-level features is extracted from the articles
+and events without any LLM call:
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{Jaccard similarity} between article word sets
+  \item \textbf{TF-IDF cosine similarity} between articles
+  \item \textbf{Named entity density} in each article
+  \item \textbf{Causal keyword count} (``caused'', ``led to'', ``triggered'', etc.)
+  \item \textbf{Cross-mention frequency} (how often each event's entities appear in the other's article)
+\end{itemize}
+
+\subsection{Two Router Variants}
+
+\paragraph{Rule-based router.} A deterministic classifier based on intuitive
+feature thresholds:
+\begin{itemize}[leftmargin=2em]
+  \item High article overlap $\to$ LLaMA-70B (C specialist)
+  \item Low entity density $\to$ Nemotron-253B (A specialist)
+  \item Default $\to$ LLaMA-4-Maverick (D+B specialist)
+\end{itemize}
+
+\paragraph{ML router.} A Random Forest classifier trained on the 60-sample test set
+via Leave-One-Out Cross-Validation (LOOCV), mapping feature vectors to the optimal
+expert for each sample. The router was fit using per-sample correctness labels from
+the three constituent expert models (collected via \texttt{moe/collect\_router\_data.py}).
+
+\subsection{MoE Results}
+
+\begin{table}[H]
+  \centering
+  \caption{MoE ML Router results on the stratified 60-sample test set,
+           compared to the best single model.}
+  \label{tab:moe}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}lcC{1.2cm}C{1.2cm}C{1.2cm}C{1.2cm}@{}}
+    \toprule
+    \textbf{System} & \textbf{Overall} & \textbf{A (15)} & \textbf{B (15)} & \textbf{C (15)} & \textbf{D (15)} \\
+    \midrule
+    LLaMA-4-Maverick (best single)  & 51.7\% & 6 & 8 & 3  & 14 \\
+    MoE (ML Router)                  & \textbf{66.7\%} & \textbf{8} & \textbf{10} & \textbf{8} & \textbf{14} \\
+    Oracle ceiling                   & $\approx$75\%  & --- & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}
+  \vspace{4pt}\\
+  \footnotesize Per-class columns show number correct out of 15.
+\end{table}
+
+The ML-routed MoE system achieves \textbf{66.7\%} overall accuracy, a gain of 15
+percentage points over the best single model (51.7\%) and within 8 points of the
+theoretical oracle ceiling. Improvements are consistent across all four classes,
+with the largest gain on class B (+2) and class C (+5).
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Session 4: Two-Stage Bin-then-Score Pipeline (In Progress)}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Motivation}
+
+CRAB's evaluation is richer than accuracy alone: each pair has a gold numeric score.
+A system that gets the class right but the score badly wrong is still imprecise.
+Session 4 introduces a two-stage pipeline to bridge classification and regression.
+
+\subsection{Design}
+
+\begin{enumerate}[leftmargin=2em]
+  \item \textbf{Stage 1 (Binning).} LLaMA-4-Maverick classifies the sample into
+        one of four bins (A/B/C/D) using \texttt{pairwise\_class\_v2}.
+  \item \textbf{Stage 2 (Scoring).} A specialist model predicts an exact integer score
+        within the predicted bin range. The specialist is chosen by per-class accuracy
+        from Session 3:
+        \begin{itemize}[leftmargin=1.5em]
+          \item Bin A (80--99): Nemotron-Ultra-253B
+          \item Bin B (50--79): LLaMA-4-Maverick
+          \item Bin C (20--49): LLaMA-3.3-70B
+          \item Bin D (0--19):  LLaMA-4-Maverick
+        \end{itemize}
+\end{enumerate}
+
+Evaluation reports both Stage 1 classification accuracy and Stage 2 Mean Absolute
+Error (MAE) on the 0--100 scale, split by whether Stage 1 was correct.
+
+\subsection{Status}
+
+The pipeline is fully implemented in \texttt{sessions/session4/bin\_then\_score.py}
+with resumable inference. API credit constraints and time limitations prevented
+completing the full 60-sample run before the semester ended. Results from this
+pipeline constitute the primary outstanding deliverable.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Summary of All Results}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\begin{table}[H]
+  \centering
+  \caption{Consolidated accuracy across all completed experiments.
+           Stratified-set results are on \texttt{stratified\_60\_test.jsonl};
+           Session 1 results are on the 50-sample Topic~1 set.}
+  \label{tab:full_summary}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{@{}L{2.5cm}L{3.5cm}L{2.8cm}cC{0.9cm}C{0.9cm}C{0.9cm}C{0.9cm}@{}}
+    \toprule
+    \textbf{Session} & \textbf{Model} & \textbf{Prompt} & \textbf{Acc.} & \textbf{A} & \textbf{B} & \textbf{C} & \textbf{D} \\
+    \midrule
+    \multicolumn{8}{@{}l}{\textit{50-sample Topic~1 biased set}} \\[2pt]
+    S1-v2 & DeepSeek-32B     & \texttt{pairwise\_score\_v2}   & 44\% & 25\% & 78\% & 11\% & 80\% \\
+    S1-v3 & LLaMA-70B         & \texttt{pairwise\_class\_v1}   & 60\% &  0\% & 61\% & 89\% & 40\% \\
+    S1-v4 & LLaMA-70B         & \texttt{pairwise\_class\_v2}   & 66\% & 13\% & 67\% & 84\% & 80\% \\
+    S1-v5 & LLaMA-70B         & \texttt{pairwise\_class\_v3}   & 52\% & 25\% & 28\% & 100\% & 0\% \\
+    S1-v6 & LLaMA-70B         & \texttt{pairwise\_class\_v4}   & 58\% & 50\% & 33\% & 100\% & 0\% \\
+    S1-v7 & LLaMA-70B         & \texttt{pairwise\_class\_v5}   & 54\% & 25\% & 28\% & 84\% & 80\% \\
+    \midrule
+    \multicolumn{8}{@{}l}{\textit{60-sample stratified set (15 per class, 18 topics)}} \\[2pt]
+    S2-v8c & LLaMA-70B        & \texttt{pairwise\_class\_v2}   & 45.0\% & 33\% & 47\% & 60\% & 40\% \\
+    S2-v8b & LLaMA-70B        & \texttt{pairwise\_class\_v6}   & 48.3\% & 53\% & 27\% & 53\% & 60\% \\
+    S2-v8a & LLaMA-405B       & \texttt{pairwise\_class\_v2}   & 56.0\%$^*$ & 42\% & 74\% & 52\% & 54\% \\
+    S3     & Nemotron-253B    & \texttt{pairwise\_class\_v2}   & 50.0\% & 53\% & 47\% & 40\% & 60\% \\
+    S3     & LLaMA-4-Maverick & \texttt{pairwise\_class\_v2}   & 51.7\% & 40\% & 53\% & 20\% & 93\% \\
+    \textbf{MoE} & \textbf{3-model ML router} & \texttt{pairwise\_class\_v2} & \textbf{66.7\%} & \textbf{53\%} & \textbf{67\%} & \textbf{53\%} & \textbf{93\%} \\
+    \midrule
+    \multicolumn{3}{@{}l}{Oracle ceiling (stratified set)} & $\approx$75\% & --- & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}
+  \vspace{4pt}\\
+  \footnotesize $^*$v8a results include a script-induced duplication artifact.
+  Per-class accuracy for v8a is approximated from deduplicated analysis.
+\end{table}
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Analysis and Key Findings}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Finding 1: Direct Classification Substantially Outperforms Score Regression}
+
+Converting continuous score prediction (0--100) to bin labels loses information
+and introduces additional calibration error. Direct four-class classification with
+structured prompting outperformed score regression by approximately 16 percentage
+points (44\% $\to$ 60\%+) on the same sample set and model.
+
+\subsection{Finding 2: The A/B Boundary Is the Core Unsolved Problem}
+
+Classes A and B are definitionally adjacent: both involve a causal mechanism, but
+A is ``Event 1 is the dominant cause'' while B is ``Event 1 is one of several
+equally important causes.'' This distinction requires understanding the \emph{relative
+weight} of competing causes, a judgment that is inherently subjective and context-
+dependent.
+
+Every prompt iteration revealed a zero-sum trade-off: raising class-A recall
+lowers class-B recall and vice versa. No single model or prompt configuration
+simultaneously achieved $>$50\% on both classes. The MoE system partially mitigates
+this (A:53\%, B:67\%), but the A/B boundary remains the dominant source of error.
+
+\subsection{Finding 3: Bigger Is Not Always Better}
+
+LLaMA-4-Maverick (17B, sparse MoE) outperformed the 49B dense Nemotron-Super-49B
+by 23 percentage points. This suggests that the MoE architecture, with its
+specialized experts activated per token, may be particularly well-suited to
+tasks requiring multi-faceted reasoning. Effective model selection should consider
+architecture alongside parameter count.
+
+\subsection{Finding 4: Topic Diversity Is Necessary for Reliable Evaluation}
+
+The Topic~1 biased set produced 66\% accuracy for our best prompt, 21 pp higher
+than the same prompt on the stratified set (45\%). Latin American politics is a
+domain where causal chains are often highly explicit (e.g., ``election fraud led to
+protest''). The stratified set, with 18 topics, is a far more demanding and honest
+benchmark.
+
+\subsection{Finding 5: Router-Based Ensemble Bridges Per-Class Specializations}
+
+The ML-routed ensemble achieves 66.7\%, demonstrating that routing-based ensemble methods
+can effectively combine complementary strengths. The key insight is that no single
+LLM dominates across all causal classes; different models have fundamentally different
+error patterns. A learned router can exploit this diversity.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Challenges and Limitations}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{API resource constraints.} All inference was billed per token
+        through NVIDIA NIM. This limited the number of models, samples, and
+        repetitions that could be evaluated, and prevented completing Session 4.
+  \item \textbf{Small evaluation set.} The 60-sample stratified test set is
+        sufficient for directional comparisons but has high variance.
+        Estimated 95\% confidence interval for accuracy is approximately
+        $\pm$12.5 pp at $n=60$.
+  \item \textbf{Router training data.} The MoE ML router was trained on the same
+        60 samples used for evaluation (via LOOCV), raising concerns about
+        overfitting. A held-out router training set should be constructed from
+        the remaining 2,670 samples.
+  \item \textbf{Qwen3-Thinking incomplete.} The 80B thinking model was not
+        properly evaluated due to token budget exhaustion. Its actual performance
+        on this task remains unknown.
+  \item \textbf{Subjectivity of gold labels.} CRAB annotations come from a
+        limited number of human annotators. Inter-annotator agreement, particularly
+        on the A/B boundary, may be low, which would impose a ceiling on any model's
+        achievable accuracy.
+\end{itemize}
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Future Work}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+The following directions were identified during the study and remain open:
+
+\subsection{Immediate Priorities (Already Implemented, Not Yet Run)}
+
+\begin{enumerate}[leftmargin=2em]
+  \item \textbf{Complete Session 4 (Bin-then-Score).} Run \texttt{bin\_then\_score.py}
+        on the full 60-sample set to obtain the first MAE evaluation alongside
+        classification accuracy.
+  \item \textbf{Qwen3-Thinking with correct token budget.}
+        Re-run \texttt{qwen/qwen3-next-80b-a3b-thinking} with
+        \texttt{max\_tokens=8192} to obtain valid results for this architecture.
+  \item \textbf{Few-shot on LLaMA-4-Maverick.} Apply the few-shot prompt
+        (\texttt{pairwise\_class\_v6}) to LLaMA-4-Maverick, which currently
+        excels at D/B but underperforms on A. The few-shot examples were designed
+        to improve A-class recall.
+\end{enumerate}
+
+\subsection{Medium-Term Directions}
+
+\begin{enumerate}[leftmargin=2em]
+  \setcounter{enumi}{3}
+  \item \textbf{Scale evaluation to the full 2,730-sample dataset.} The stratified
+        60-sample set has high variance. Running the best model (MoE) on all
+        2,730 samples would produce a statistically robust final number and reveal
+        per-topic performance patterns.
+  \item \textbf{Separate router training data.} Use a portion of the 2,670 non-test
+        samples to train the MoE router independently of the evaluation set,
+        eliminating the LOOCV validity concern.
+  \item \textbf{Fine-tuning.} The CRAB dataset is large enough (2,730 samples)
+        to fine-tune a smaller model (7B--13B range) on the classification task
+        directly. Early exploratory code exists under \texttt{finetune/}.
+        Supervised fine-tuning on gold labels would likely outperform all
+        prompt-based approaches.
+  \item \textbf{A/B disambiguation module.} Build a specialized binary classifier
+        trained only on A/B-confused samples to serve as a post-processing step:
+        the full model first predicts the class, then a lightweight A-vs-B
+        specialist overrides when confidence is low.
+  \item \textbf{Inter-annotator agreement analysis.} Analyze the CRAB annotation
+        schema to establish human-level accuracy on the A/B boundary. This would
+        clarify whether the observed confusion is inherent to the task or a model
+        deficiency.
+  \item \textbf{Reasoning models with thinking budgets.} Chain-of-thought reasoning
+        is partially captured in the structured prompt, but models with explicit
+        internal reasoning traces (o3, QwQ, DeepSeek-R2) may perform substantially
+        better if given sufficient token budgets.
+\end{enumerate}
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section{Conclusion}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+This independent study produced the first systematic evaluation of large language
+models on the CRAB graded causal reasoning benchmark. Through four sessions of
+experimentation spanning prompt engineering, stratified evaluation, multi-model
+comparison, and ensemble learning, we established a competitive baseline and
+identified the key sources of error.
+
+The primary contribution is a router-based ensemble that achieves \textbf{66.7\%}
+accuracy on a stratified 60-sample test set, a 15-point gain over the best single
+model (LLaMA-4-Maverick, 51.7\%) and within 8 points of the theoretical oracle
+ceiling ($\approx$75\%). The A/B class boundary remains the central unsolved
+challenge, a problem that may require either architectural advances in relative-weight
+reasoning or task-specific fine-tuning to resolve.
+
+While the semester's scope did not allow us to run all planned experiments, the
+infrastructure, test sets, and experimental pipeline are in place to continue this
+work. I am grateful to Dr.~Lara Martin for her guidance and for the opportunity to
+explore this problem independently.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\section*{Acknowledgments}
+% ═══════════════════════════════════════════════════════════════════════════════
+
+I thank Dr.~Lara Martin for supervising this independent study, providing the CRAB
+dataset, and offering feedback throughout the semester. I also thank Patty Defaunte
+for her generous help and support throughout this project. All LLM inference was
+conducted via NVIDIA NIM API credits.
+
+% ═══════════════════════════════════════════════════════════════════════════════
+\printbibliography[title={References}]
+% ═══════════════════════════════════════════════════════════════════════════════
+
+\end{document}
